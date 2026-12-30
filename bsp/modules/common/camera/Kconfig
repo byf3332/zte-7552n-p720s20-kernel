@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The ZTE archive references the out-of-tree camera stack but ships no camera Kconfig.

@@ -1,0 +1,72 @@
+name: P720S20 kernel and Mali
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout Linux sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Install host and cross-build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio flex kmod libelf-dev libssl-dev \
+            libncurses-dev libxml2-dev lz4 python-is-python3 rsync xz-utils \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Fetch Android Clang 12.0.5
+        shell: bash
+        env:
+          CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/3f17560d9bd078537f29294c2bcf80b591821a09/clang-r416183b.tar.gz
+        run: |
+          set -euo pipefail
+          toolchain="$RUNNER_TEMP/android-clang"
+          mkdir -p "$toolchain"
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 30 \
+            --max-time 600 --output "$RUNNER_TEMP/clang.tar.gz" "$CLANG_URL"
+          tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$toolchain"
+          "$toolchain/bin/clang" --version
+          grep -Fx '12.0.5' "$toolchain/AndroidVersion.txt"
+          grep -Fx 'based on r416183b' "$toolchain/AndroidVersion.txt"
+          echo "$toolchain/bin" >> "$GITHUB_PATH"
+
+      - name: Build Image, modules, device trees and Mali
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ci/build.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Upload kernel and modules
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: P720S20-5.4.254-arm64-${{ github.run_number }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: build-log-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/build.log
+            out/.config
+            out/Module.symvers
+            out/include/config/kernel.release
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
