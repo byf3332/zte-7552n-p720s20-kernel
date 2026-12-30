@@ -9,6 +9,7 @@ out="$root/out"
 dist="$root/dist"
 release=$(<"$root/ci/stock-release")
 jobs=$(nproc)
+lto_jobs=$(nproc)
 
 export ARCH=arm64 LLVM=1 LLVM_IAS=1
 export CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
