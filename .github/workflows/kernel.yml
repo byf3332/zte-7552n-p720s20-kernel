@@ -10,8 +10,8 @@ permissions:
 
 jobs:
   kernel:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 150
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
     steps:
       - name: Checkout Linux sources
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -38,16 +38,67 @@ jobs:
           curl --fail --location --retry 4 --retry-all-errors --connect-timeout 30 \
             --max-time 600 --output "$RUNNER_TEMP/clang.tar.gz" "$CLANG_URL"
           tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$toolchain"
+          rm -f "$RUNNER_TEMP/clang.tar.gz"
           "$toolchain/bin/clang" --version
           grep -Fx '12.0.5' "$toolchain/AndroidVersion.txt"
           grep -Fx 'based on r416183b' "$toolchain/AndroidVersion.txt"
           echo "$toolchain/bin" >> "$GITHUB_PATH"
 
+      - name: Prepare swap space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "===== Initial runner resources ====="
+          lscpu
+          free -h
+          df -h
+          swapon --show
+
+          sudo fallocate -l 32G /swap-lto
+          sudo chmod 600 /swap-lto
+          sudo mkswap /swap-lto
+          sudo swapon /swap-lto
+          sudo sysctl -w vm.swappiness=60
+
+          echo "===== Updated memory and swap ====="
+          free -h
+          swapon --show
+          df -h
+
       - name: Build Image, modules, device trees and Mali
         shell: bash
         run: |
           set -euo pipefail
-          bash ci/build.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+          (
+            while true; do
+              echo ""
+              echo "===== Resource monitor: $(date -Is) ====="
+              echo "--- CPU and load ---"
+              uptime
+              echo "Available CPUs: $(nproc)"
+              echo "--- Memory ---"
+              free -h
+              echo "--- Swap ---"
+              swapon --show
+              echo "--- CPU and memory activity ---"
+              vmstat 1 2
+              echo "--- Top memory consumers ---"
+              ps -eo pid,ppid,comm,stat,%cpu,%mem,rss --sort=-rss | head -15 || true
+              echo "--- Top CPU consumers ---"
+              ps -eo pid,ppid,comm,stat,%cpu,%mem,rss --sort=-%cpu | head -15 || true
+              echo "--- Disk usage ---"
+              df -h /
+              echo "===== End resource monitor ====="
+              sleep 30
+            done
+          ) > >(tee "$RUNNER_TEMP/resources.log") 2>&1 &
+
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
+
+          nice -n 10 ionice -c 2 -n 7 \
+            bash ci/build.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Upload kernel and modules
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -64,6 +115,7 @@ jobs:
           name: build-log-${{ github.run_number }}
           path: |
             ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/resources.log
             out/.config
             out/Module.symvers
             out/include/config/kernel.release
