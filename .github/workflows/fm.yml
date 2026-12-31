@@ -1,0 +1,91 @@
+name: TEST sprd_fm.ko (SDIO)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run_id:
+        description: "内核 Actions 运行 ID，留空自动使用 main 最近一次成功的内核构建"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  fm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout kernel and FM sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            bsp/kernel5.4/kernel5.4
+            bsp/modules/common/camera
+            bsp/modules/wcn/fm/driver
+            ci
+
+      - name: Retrieve configuration and symbol versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.kernel_run_id }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$RUN_ID" ]]; then
+            RUN_ID=$(gh run list --workflow kernel.yml --branch main --status success \
+              --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          fi
+          if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::需要一次成功的 kernel.yml 构建。"
+            exit 1
+          fi
+          echo "Kernel run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+          ref="$RUNNER_TEMP/kernel-artifact"
+          gh run download "$RUN_ID" --pattern '*-arm64-*' --dir "$ref"
+          mapfile -t configs < <(find "$ref" -type f -name kernel.config)
+          if [[ ${#configs[@]} != 1 ]]; then
+            echo "::error::请选择包含一份 kernel.config 和 Module.symvers 的内核构建。"
+            exit 1
+          fi
+          symvers="$(dirname "${configs[0]}")/Module.symvers"
+          test -s "$symvers"
+          mkdir -p out
+          cp "${configs[0]}" out/.config
+          cp "$symvers" out/Module.symvers
+
+      - name: Install host and cross-build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio flex kmod libelf-dev libssl-dev \
+            libncurses-dev libxml2-dev lz4 python-is-python3 rsync xz-utils \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Fetch Android Clang 12.0.5
+        shell: bash
+        env:
+          CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/3f17560d9bd078537f29294c2bcf80b591821a09/clang-r416183b.tar.gz
+        run: |
+          set -euo pipefail
+          toolchain="$RUNNER_TEMP/android-clang"
+          mkdir -p "$toolchain"
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 30 \
+            --max-time 600 --output "$RUNNER_TEMP/clang.tar.gz" "$CLANG_URL"
+          tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$toolchain"
+          "$toolchain/bin/clang" --version
+          grep -Fx '12.0.5' "$toolchain/AndroidVersion.txt"
+          grep -Fx 'based on r416183b' "$toolchain/AndroidVersion.txt"
+          echo "$toolchain/bin" >> "$GITHUB_PATH"
+
+      - name: Build and verify sprd_fm.ko
+        run: bash ci/build-fm.sh
+
+      - name: Upload sprd_fm.ko
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: TEST-sprd_fm-${{ github.run_number }}
+          path: bsp/modules/wcn/fm/driver/sprd_fm.ko
+          if-no-files-found: error
+          retention-days: 14
